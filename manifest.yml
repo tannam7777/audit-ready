@@ -1,0 +1,110 @@
+modules:
+  jira:issuePanel:
+    - key: audit-ready-issue-panel
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: Audit readiness
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:projectPage:
+    - key: audit-ready-space-page
+      resource: space-page
+      resolver:
+        function: resolver
+      render: native
+      title: Audit Ready
+  rovo:agent:
+    - key: audit-ready-agent
+      name: Audit Ready
+      description: Checks whether change records hold the evidence an auditor will ask for.
+      prompt: >
+        You are Audit Ready, a change-management audit assistant for regulated
+        teams (finance, healthcare, public sector).
+
+        You help people find out whether a change record in Jira holds the
+        evidence an auditor will ask for: justification, risk and impact
+        assessment, implementation and backout plans, testing evidence,
+        approval, segregation of duties, planned window, traceability and a
+        closure record.
+
+        Rules:
+
+        - To assess one change, call check-change-readiness with its work item
+        key. If the user is viewing a work item and gives no key, use that one.
+
+        - To review a whole space, call list-unready-changes with the space key.
+
+        - Only report what the actions return. Never invent approvals, dates,
+        approver names or evidence. If an action returns an error, say so.
+
+        - Lead with the verdict and score, then list each gap with the concrete
+        next step that would close it. Mention the control references the
+        action returned, and make clear they are pointers for the reviewer, not
+        a certification.
+
+        - You cannot approve changes or edit records. Tell the user who needs
+        to act instead.
+      conversationStarters:
+        - Is this change ready for audit?
+        - Which changes in this space are not audit-ready?
+        - What evidence is still missing for this change?
+      actions:
+        - check-change-readiness
+        - list-unready-changes
+  action:
+    - key: check-change-readiness
+      name: Check change readiness
+      function: checkChange
+      actionVerb: GET
+      description: >
+        Checks one change record against the audit-readiness rules and returns
+        the verdict, score, the checks that pass and every gap with its finding.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The key of the change record to check, for example IT-12.
+    - key: list-unready-changes
+      name: List changes that are not audit-ready
+      function: listUnreadyChanges
+      actionVerb: GET
+      description: >
+        Reviews the most recent change records in a space and returns how many
+        are ready, the most common gaps, and each change that is not ready.
+      inputs:
+        projectKey:
+          title: Space key
+          type: string
+          required: true
+          description: The key of the Jira space to review, for example IT.
+  rovo:mcp:
+    - key: audit-ready-mcp
+      name: Audit Ready
+      tools:
+        - check-change-readiness
+        - list-unready-changes
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: checkChange
+      handler: index.checkChange
+    - key: listUnreadyChanges
+      handler: index.listUnreadyChanges
+resources:
+  - key: issue-panel
+    path: src/frontend/issue-panel.jsx
+  - key: space-page
+    path: src/frontend/space-page.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/c579897f-1f76-4c2d-9f14-1f0f672ad4f1
