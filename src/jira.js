@@ -28,38 +28,27 @@ async function jiraJson(response, what) {
  * The app reads Jira with its own access, which may be wider than the person asking.
  * The issue panel and space page are only rendered for people Jira already let in, but
  * a Rovo agent or MCP client can be asked about any key, so those paths must check.
- * Pass `issueId` to check one work item, or `projectId` to check a whole space.
  */
-export async function userCanBrowse(accountId, { issueId, projectId }) {
-  if (!accountId) return false;
-  const scope = issueId ? { issues: [Number(issueId)] } : { projects: [Number(projectId)] };
-  const response = await api.asApp().requestJira(route`/rest/api/3/permissions/check`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accountId, projectPermissions: [{ ...scope, permissions: ['BROWSE_PROJECTS'] }] }),
-  });
-  if (!response.ok) {
-    // Fail closed: if the permission cannot be confirmed, do not reveal the record.
-    console.error('permission check failed', response.status, (await response.text()).slice(0, 200));
+/**
+ * The check is made by asking Jira for the record as the user. Jira then applies that
+ * user's own permissions, including work item security levels. (Jira's bulk permission
+ * API is not available to Forge apps, so it cannot be used for this.)
+ *
+ * Any failure, including an unknown key, counts as "cannot see": the caller must not
+ * reveal the record when access cannot be confirmed.
+ */
+async function visibleToUser(path) {
+  try {
+    const response = await api.asUser().requestJira(path);
+    return response.ok;
+  } catch (error) {
+    console.error('user visibility check failed', String(error?.message || error).slice(0, 200));
     return false;
   }
-  const granted = (await response.json()).projectPermissions?.[0] || {};
-  return issueId ? (granted.issues || []).includes(Number(issueId)) : (granted.projects || []).includes(Number(projectId));
 }
 
-/** Resolve a work item key to its id and space, without exposing any of its content. */
-export async function locateIssue(issueKey) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=project`);
-  if (!response.ok) return null;
-  const issue = await response.json();
-  return { issueId: issue.id, projectId: issue.fields?.project?.id, projectKey: issue.fields?.project?.key };
-}
-
-export async function locateProject(projectKey) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}`);
-  if (!response.ok) return null;
-  return { projectId: (await response.json()).id };
-}
+export const userCanSeeIssue = (issueKey) => visibleToUser(route`/rest/api/3/issue/${issueKey}?fields=summary`);
+export const userCanSeeSpace = (projectKey) => visibleToUser(route`/rest/api/3/project/${projectKey}`);
 
 export async function getPolicy(projectKey) {
   if (!projectKey) return { disabled: [] };
@@ -165,7 +154,9 @@ export async function postEvidenceComment(issueKey) {
     await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body }),
+      // In a service space this keeps the summary an internal note, so it is never shown to
+      // the customer who raised the request. Ordinary Jira spaces ignore the property.
+      body: JSON.stringify({ body, properties: [{ key: 'sd.public.comment', value: { internal: true } }] }),
     }),
     'Posting the evidence summary'
   );

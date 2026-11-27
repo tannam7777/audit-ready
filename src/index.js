@@ -6,11 +6,10 @@ import {
   getDashboard,
   getPolicy,
   getReport,
-  locateIssue,
-  locateProject,
   postEvidenceComment,
   savePolicy,
-  userCanBrowse,
+  userCanSeeIssue,
+  userCanSeeSpace,
 } from './jira.js';
 
 /* ---------- UI resolvers (issue panel + space page) ---------- */
@@ -35,16 +34,14 @@ resolver.define(
   'getReport',
   safely(async ({ context }) => {
     if (process.env.AUDIT_READY_DEBUG === 'true') {
-      // Development only: exercise the permission check the Rovo/MCP path relies on,
+      // Development only: exercise the visibility check the Rovo/MCP path relies on,
       // since that path cannot be reached on a site without Rovo.
-      const located = await locateIssue(issueKeyOf(context));
       console.log(
-        'permission self-test',
+        'visibility self-test',
         JSON.stringify({
-          located: Boolean(located),
-          viewerCanBrowseIssue: located && (await userCanBrowse(context.accountId, { issueId: located.issueId })),
-          viewerCanBrowseSpace: located && (await userCanBrowse(context.accountId, { projectId: located.projectId })),
-          unknownUserCanBrowse: located && (await userCanBrowse('000000:00000000-0000-0000-0000-000000000000', { issueId: located.issueId })),
+          viewerSeesThisIssue: await userCanSeeIssue(issueKeyOf(context)),
+          viewerSeesThisSpace: await userCanSeeSpace(issueKeyOf(context).split('-')[0]),
+          viewerSeesMissingIssue: await userCanSeeIssue('ZZZNOPE-999999'),
         })
       );
     }
@@ -74,8 +71,6 @@ export const handler = resolver.getDefinitions();
 /* ---------- Rovo agent actions (also exposed as MCP tools) ---------- */
 
 const NOT_VISIBLE = { error: 'That record does not exist or you do not have permission to see it.' };
-// The asking user is supplied by the platform in the action context, never by the conversation.
-const accountIdOf = (payload) => payload?.context?.accountId || null;
 
 const KEY_RE = /^[A-Z][A-Z0-9_]{1,9}-\d+$/;
 const SPACE_RE = /^[A-Z][A-Z0-9_]{1,9}$/;
@@ -87,8 +82,7 @@ export async function checkChange(payload) {
   try {
     // The key comes from the conversation, so confirm the asker may see that work item.
     // The same answer is given for "does not exist" and "not allowed" so keys cannot be probed.
-    const located = await locateIssue(issueKey);
-    if (!located || !(await userCanBrowse(accountIdOf(payload), { issueId: located.issueId }))) return NOT_VISIBLE;
+    if (!(await userCanSeeIssue(issueKey))) return NOT_VISIBLE;
     const { results, ...report } = await getReport(issueKey);
     return { ...report, passed: results.filter((r) => r.status === 'pass').map((r) => r.title) };
   } catch (error) {
@@ -101,17 +95,23 @@ export async function listUnreadyChanges(payload) {
   const projectKey = String(payload?.projectKey || payload?.context?.jira?.projectKey || '').trim().toUpperCase();
   if (!SPACE_RE.test(projectKey)) return { error: 'Provide a space key such as IT.' };
   try {
-    const located = await locateProject(projectKey);
-    if (!located || !(await userCanBrowse(accountIdOf(payload), { projectId: located.projectId }))) return NOT_VISIBLE;
+    if (!(await userCanSeeSpace(projectKey))) return NOT_VISIBLE;
     const d = await getDashboard(projectKey);
+    // A space can hold work items with their own security level. Keep only the records
+    // this user can open, and count from those, so nothing hidden leaks through totals.
+    const allowed = await Promise.all(d.reports.map((r) => userCanSeeIssue(r.key)));
+    const reports = d.reports.filter((_, i) => allowed[i]);
+    const gapCounts = {};
+    for (const r of reports) for (const g of r.gaps) gapCounts[g.title] = (gapCounts[g.title] || 0) + 1;
+    const count = (verdict) => reports.filter((r) => r.verdict === verdict).length;
     return {
       projectKey,
-      total: d.total,
-      ready: d.ready,
-      needsAttention: d.needsAttention,
-      notReady: d.notReady,
-      topGaps: d.topGaps,
-      changes: d.reports
+      total: reports.length,
+      ready: count('ready'),
+      needsAttention: count('needs-attention'),
+      notReady: count('not-ready'),
+      topGaps: Object.entries(gapCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([title, n]) => ({ title, count: n })),
+      changes: reports
         .filter((r) => r.verdict !== 'ready')
         .map((r) => ({ key: r.key, summary: r.summary, score: r.score, verdict: r.verdict, gaps: r.gaps.map((g) => g.title) })),
     };
